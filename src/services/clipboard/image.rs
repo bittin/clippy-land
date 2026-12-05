@@ -1,3 +1,6 @@
+//! Image decoding for clipboard entries: validation, dimensions, thumbnails,
+//! and previews, all bounded by the configured limits.
+
 use super::{
     ClipboardEntry, ClipboardPreview, ClipboardThumbnail, MAX_FULL_FRAME_THUMBNAIL_BYTES,
     THUMBNAIL_SIZE_PX, debug_log, max_image_bytes, max_image_dimension_px,
@@ -8,6 +11,8 @@ use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::path::Path;
 
+/// Whether `bytes` is a decodable image of the given type within the limits.
+#[must_use]
 pub(super) fn is_valid_image_bytes(mime: &str, bytes: &[u8]) -> bool {
     let max_dimension = max_image_dimension_px();
     match mime {
@@ -45,6 +50,9 @@ pub(super) fn is_valid_image_bytes(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
+/// Builds an entry from encoded image bytes; `None` when empty, too large,
+/// or not a decodable image of type `mime`.
+#[must_use]
 pub(super) fn clipboard_entry_from_image_bytes(
     mime: String,
     bytes: Vec<u8>,
@@ -67,6 +75,8 @@ pub(super) fn clipboard_entry_from_image_bytes(
     })
 }
 
+/// Builds an entry from a PNG, JPEG, or WebP file, chosen by extension.
+#[must_use]
 pub(super) fn clipboard_entry_from_image_path(path: &Path) -> Option<ClipboardEntry> {
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
     let mime = match ext.as_str() {
@@ -290,6 +300,7 @@ fn png_pixel_to_rgba(pixel: &[u8], channels: usize) -> [u8; 4] {
     }
 }
 
+#[must_use]
 fn thumbnail_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     if width <= max_edge && height <= max_edge {
         return (width, height);
@@ -302,6 +313,7 @@ fn thumbnail_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     )
 }
 
+#[must_use]
 fn sample_source_coordinate(value: u32, target_size: u32, source_size: u32) -> u32 {
     let numerator = (u64::from(value) * 2 + 1) * u64::from(source_size);
     let denominator = u64::from(target_size) * 2;
@@ -356,4 +368,31 @@ pub(super) fn log_image_too_large(len: usize) {
         "clipboard image ignored (too large): {} bytes (max {})",
         len, max_image_bytes
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sample_source_coordinate, thumbnail_dimensions};
+
+    #[test]
+    fn thumbnail_dimensions_never_upscale_and_keep_aspect_ratio() {
+        assert_eq!(thumbnail_dimensions(10, 20, 400), (10, 20));
+        assert_eq!(thumbnail_dimensions(400, 400, 400), (400, 400));
+        assert_eq!(thumbnail_dimensions(2000, 1000, 400), (400, 200));
+        assert_eq!(thumbnail_dimensions(1000, 2000, 400), (200, 400));
+        assert_eq!(thumbnail_dimensions(1001, 1000, 400), (400, 400));
+        // A sliver collapses to one pixel instead of disappearing.
+        assert_eq!(thumbnail_dimensions(10_000, 1, 400), (400, 1));
+    }
+
+    #[test]
+    fn sample_source_coordinate_picks_pixel_centers_inside_the_source() {
+        assert_eq!(sample_source_coordinate(0, 400, 2000), 2);
+        assert_eq!(sample_source_coordinate(399, 400, 2000), 1997);
+        assert_eq!(sample_source_coordinate(0, 1, 1), 0);
+        // Upscaling never indexes past the last source pixel.
+        assert_eq!(sample_source_coordinate(3, 4, 2), 1);
+        assert_eq!(sample_source_coordinate(0, 3, 2), 0);
+        assert_eq!(sample_source_coordinate(1, 3, 2), 1);
+    }
 }

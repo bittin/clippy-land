@@ -1,3 +1,6 @@
+//! Opt-in (`CLIPPY_LAND_DEBUG_TIMING`) tracing of how long a popup takes to
+//! open, from request to first redraw.
+
 use std::time::{Duration, Instant};
 
 use super::state::AppModel;
@@ -164,7 +167,7 @@ impl AppModel {
 
 fn popup_timing_log(message: impl std::fmt::Display) {
     if std::env::var_os("CLIPPY_LAND_DEBUG_TIMING").is_some() {
-        eprintln!("[clippy-land timing] {message}");
+        crate::log_line!("[clippy-land timing] {message}");
     }
 }
 

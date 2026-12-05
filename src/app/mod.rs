@@ -8,8 +8,10 @@ mod view;
 
 pub use messages::Message;
 pub use model::AppModel;
+/// Startup options chosen from the command line.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AppFlags {
+    /// Whether the popup should open as soon as the applet starts.
     pub open_popup_on_start: bool,
 }
 
@@ -26,14 +28,21 @@ use cosmic::iced::{Limits, Subscription, window::Id};
 use cosmic::prelude::*;
 use std::time::{Duration, Instant};
 
+/// Stable id of the history scrollable, used by scroll commands.
+#[must_use]
 pub(super) fn history_scroll_id() -> cosmic::iced::core::widget::Id {
     cosmic::iced::core::widget::Id::new("history-scroll")
 }
 
+/// Stable id of the text preview scrollable.
+#[must_use]
 pub(super) fn text_overlay_scroll_id() -> cosmic::iced::core::widget::Id {
     cosmic::iced::core::widget::Id::new("text-overlay-scroll")
 }
 
+/// Describes the layer surface used by the keyboard-shortcut popup for the
+/// given placement.
+#[must_use]
 pub(in crate::app) fn history_layer_surface_settings(
     id: Id,
     placement: surfaces::TogglePopupPlacement,
@@ -197,7 +206,7 @@ impl cosmic::Application for AppModel {
 
 fn init_timing_log(label: &'static str, init_started: Instant, stage_elapsed: Duration) {
     if std::env::var_os("CLIPPY_LAND_DEBUG_TIMING").is_some() {
-        eprintln!(
+        crate::log_line!(
             "[clippy-land timing] init stage: {label} at {:.2}ms (stage={:.2}ms)",
             duration_ms(init_started.elapsed()),
             duration_ms(stage_elapsed)
@@ -207,4 +216,81 @@ fn init_timing_log(label: &'static str, init_started: Instant, stage_elapsed: Du
 
 fn duration_ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::toplevel::WindowRect;
+
+    fn near_window(rect: WindowRect) -> surfaces::TogglePopupPlacement {
+        surfaces::TogglePopupPlacement::NearFocusedWindow {
+            rect,
+            right_margin: 12,
+        }
+    }
+
+    #[test]
+    fn near_window_placement_anchors_to_the_focused_window_and_keeps_its_height() {
+        let rect = WindowRect {
+            x: 10,
+            y: 30,
+            width: 800,
+            height: 600,
+        };
+        let settings = history_layer_surface_settings(Id::unique(), near_window(rect));
+
+        assert_eq!(
+            (
+                settings.margin.top,
+                settings.margin.left,
+                settings.margin.right,
+                settings.margin.bottom
+            ),
+            (30, 10, 12, 0)
+        );
+        assert_eq!(settings.exclusive_zone, -1);
+        assert_eq!(settings.size, Some((None, Some(600))));
+        assert_eq!(settings.namespace, "clippy-land");
+        assert_eq!(
+            settings.keyboard_interactivity,
+            KeyboardInteractivity::OnDemand
+        );
+        assert!(settings.anchor.contains(
+            layer_surface::Anchor::TOP | layer_surface::Anchor::LEFT | layer_surface::Anchor::RIGHT
+        ));
+        assert!(!settings.anchor.contains(layer_surface::Anchor::BOTTOM));
+        let minimum = settings.size_limits.min();
+        assert_eq!((minimum.width, minimum.height), (1.0, 1.0));
+    }
+
+    #[test]
+    fn fallback_placement_uses_the_top_strip_with_no_margins() {
+        let settings = history_layer_surface_settings(
+            Id::unique(),
+            surfaces::TogglePopupPlacement::ActiveMonitorStrip,
+        );
+
+        assert_eq!(
+            (
+                settings.margin.top,
+                settings.margin.left,
+                settings.margin.right,
+                settings.margin.bottom
+            ),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(settings.exclusive_zone, 0);
+        assert_eq!(
+            settings.size,
+            Some((None, Some(surfaces::TOGGLE_POPUP_HEIGHT)))
+        );
+    }
+
+    #[test]
+    fn duration_ms_converts_without_precision_loss_for_typical_values() {
+        assert_eq!(duration_ms(Duration::from_millis(1250)), 1250.0);
+        assert_eq!(duration_ms(Duration::from_micros(1500)), 1.5);
+        assert_eq!(duration_ms(Duration::ZERO), 0.0);
+    }
 }

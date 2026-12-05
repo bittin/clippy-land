@@ -522,6 +522,7 @@ impl Tracker {
     /// Returns the latest snapshot, or `None` while the tracker has not yet
     /// processed any events (startup, unsupported compositor, sandboxed
     /// client).  Never blocks meaningfully.
+    #[must_use]
     pub fn snapshot(&self) -> Option<Snapshot> {
         self.snapshot.lock().ok().and_then(|guard| guard.clone())
     }
@@ -541,11 +542,11 @@ impl Tracker {
                     if let Ok(mut snapshot) = shared.lock() {
                         *snapshot = None;
                     }
-                    eprintln!("clippy-land: toplevel tracking disabled ({err})");
+                    crate::log_line!("clippy-land: toplevel tracking disabled ({err})");
                 }
             });
         if spawn.is_err() {
-            eprintln!("clippy-land: toplevel tracking disabled (thread spawn failed)");
+            crate::log_line!("clippy-land: toplevel tracking disabled (thread spawn failed)");
         }
         tracker
     }
@@ -587,9 +588,15 @@ fn run(shared: Arc<Mutex<Option<Snapshot>>>) -> Result<(), String> {
     state.publish();
 
     loop {
-        queue
-            .blocking_dispatch(&mut state)
-            .map_err(|err| format!("dispatch: {err}"))?;
+        // Past this point every dispatch error after a successful setup means
+        // the compositor is gone (logout); exit instead of unwinding later on
+        // a broken stderr. Protocol errors only disable tracking.
+        if let Err(err) = queue.blocking_dispatch(&mut state) {
+            if crate::shutdown::is_connection_lost(&err) {
+                crate::shutdown::connection_lost("toplevel tracking", err);
+            }
+            return Err(format!("dispatch: {err}"));
+        }
     }
 }
 

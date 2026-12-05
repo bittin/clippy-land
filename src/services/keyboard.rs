@@ -105,6 +105,7 @@ fn monotonic_ms() -> u32 {
 /// How long to wait after closing the popup before injecting a paste shortcut.
 ///
 /// `CLIPPY_LAND_PASTE_DELAY_MS` overrides the default for debugging.
+#[must_use]
 pub fn paste_delay() -> Duration {
     std::env::var("CLIPPY_LAND_PASTE_DELAY_MS")
         .ok()
@@ -256,7 +257,7 @@ fn send_paste(tracker: &super::toplevel::Tracker) -> Result<(), String> {
         .and_then(|snapshot| snapshot.focused_app_id.as_deref());
     let shortcut = PasteShortcut::for_app_id(app_id);
     if std::env::var_os("CLIPPY_LAND_DEBUG_CLIPBOARD").is_some() {
-        eprintln!("[clippy-land] paste shortcut: {shortcut:?}, app_id={app_id:?}");
+        crate::log_line!("[clippy-land] paste shortcut: {shortcut:?}, app_id={app_id:?}");
     }
     client
         .as_mut()
@@ -265,6 +266,9 @@ fn send_paste(tracker: &super::toplevel::Tracker) -> Result<(), String> {
 }
 
 /// Wait for focus to return, then ask the focused app to paste the clipboard.
+///
+/// Failures are logged, never surfaced: without the virtual-keyboard protocol
+/// the selection simply stays copied.
 pub async fn delayed_paste(tracker: super::toplevel::Tracker) {
     tokio::time::sleep(paste_delay()).await;
     let result = tokio::task::spawn_blocking(move || send_paste(&tracker))
@@ -277,7 +281,7 @@ pub async fn delayed_paste(tracker: super::toplevel::Tracker) {
 
 fn log_paste_failure(reason: &str) {
     if std::env::var_os("CLIPPY_LAND_DEBUG_CLIPBOARD").is_some() {
-        eprintln!("[clippy-land] paste not synthesized: {reason}");
+        crate::log_line!("[clippy-land] paste not synthesized: {reason}");
     }
 }
 
@@ -482,19 +486,26 @@ mod tests {
     #[test]
     fn paste_delay_defaults_and_honors_override() {
         let previous = std::env::var_os("CLIPPY_LAND_PASTE_DELAY_MS");
+        // SAFETY: this is the only test touching `CLIPPY_LAND_PASTE_DELAY_MS`
+        // and no other thread reads it while the test runs.
         unsafe { std::env::remove_var("CLIPPY_LAND_PASTE_DELAY_MS") };
         assert_eq!(paste_delay(), Duration::from_millis(DEFAULT_PASTE_DELAY_MS));
 
         // The override is read per call, so a stale value is not cached.
+        // SAFETY: see the first `remove_var` in this test.
         unsafe { std::env::set_var("CLIPPY_LAND_PASTE_DELAY_MS", "1000") };
         assert_eq!(paste_delay(), Duration::from_millis(1000));
 
+        // SAFETY: see the first `remove_var` in this test.
         unsafe { std::env::set_var("CLIPPY_LAND_PASTE_DELAY_MS", "999999999") };
         assert_eq!(paste_delay(), Duration::from_millis(DEFAULT_PASTE_DELAY_MS));
 
-        match previous {
-            Some(value) => unsafe { std::env::set_var("CLIPPY_LAND_PASTE_DELAY_MS", value) },
-            None => unsafe { std::env::remove_var("CLIPPY_LAND_PASTE_DELAY_MS") },
+        // SAFETY: see the first `remove_var` in this test.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("CLIPPY_LAND_PASTE_DELAY_MS", value),
+                None => std::env::remove_var("CLIPPY_LAND_PASTE_DELAY_MS"),
+            }
         }
     }
 
@@ -550,5 +561,55 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(std::fs::read(&output).unwrap(), expected.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::{KEY_LEFTCTRL, KEY_LEFTSHIFT, PasteShortcut, monotonic_ms};
+    use std::time::Duration;
+
+    #[test]
+    fn terminal_detection_is_case_insensitive_and_limited_to_known_ids() {
+        assert_eq!(
+            PasteShortcut::for_app_id(Some("AlacRitty")),
+            PasteShortcut::CtrlShiftV
+        );
+        assert_eq!(
+            PasteShortcut::for_app_id(Some("FOOT")),
+            PasteShortcut::CtrlShiftV
+        );
+        assert_eq!(
+            PasteShortcut::for_app_id(Some("org.gnome.Console")),
+            PasteShortcut::CtrlShiftV
+        );
+        assert_eq!(PasteShortcut::for_app_id(Some("")), PasteShortcut::CtrlV);
+        assert_eq!(
+            PasteShortcut::for_app_id(Some("firefox")),
+            PasteShortcut::CtrlV
+        );
+        assert_eq!(
+            PasteShortcut::for_app_id(Some("kitty-document-viewer")),
+            PasteShortcut::CtrlV
+        );
+        assert_eq!(PasteShortcut::for_app_id(None), PasteShortcut::CtrlV);
+    }
+
+    #[test]
+    fn modifier_keys_are_pressed_left_to_right() {
+        assert_eq!(PasteShortcut::CtrlV.modifier_keys(), &[KEY_LEFTCTRL]);
+        assert_eq!(
+            PasteShortcut::CtrlShiftV.modifier_keys(),
+            &[KEY_LEFTCTRL, KEY_LEFTSHIFT]
+        );
+    }
+
+    #[test]
+    fn monotonic_timestamp_never_goes_backwards() {
+        let first = monotonic_ms();
+        std::thread::sleep(Duration::from_millis(2));
+        let second = monotonic_ms();
+        assert!(second >= first);
+        assert!(second < u32::MAX);
     }
 }

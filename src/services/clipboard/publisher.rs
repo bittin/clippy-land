@@ -19,6 +19,8 @@ use wayland_protocols_wlr::data_control::v1::client as wlr;
 const TEXT_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Owns the clipboard selection with UTF-8 `text`; returns whether the
+/// compositor accepted the new source.
 pub(super) fn copy_text(text: &str) -> bool {
     copy(
         TEXT_MIMES.iter().map(|mime| (*mime).into()).collect(),
@@ -26,6 +28,8 @@ pub(super) fn copy_text(text: &str) -> bool {
     )
 }
 
+/// Owns the clipboard selection with an image; returns whether the compositor
+/// accepted the new source.
 pub(super) fn copy_image(mime: String, bytes: Bytes) -> bool {
     copy(vec![mime], bytes)
 }
@@ -369,6 +373,39 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    fn state_with(mimes: &[&str], bytes: &[u8]) -> State {
+        State {
+            bytes: Bytes::copy_from_slice(bytes),
+            mimes: mimes.iter().map(|mime| (*mime).to_string()).collect(),
+            offers: Vec::new(),
+            cancelled: false,
+        }
+    }
+
+    #[test]
+    fn send_only_answers_requested_mime_types() {
+        let state = state_with(&["text/plain"], b"payload");
+        // An unoffered mime type must not spawn a transfer or touch the fd.
+        let (mut reader, writer) = os_pipe::pipe().unwrap();
+        state.send("image/png", OwnedFd::from(writer));
+        std::thread::sleep(Duration::from_millis(50));
+        rustix::fs::fcntl_setfl(&reader, fcntl_getfl(&reader).unwrap() | OFlags::NONBLOCK).unwrap();
+        let mut buffer = [0u8; 16];
+        assert_eq!(reader.read(&mut buffer).unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn send_streams_the_payload_to_the_recipient() {
+        let state = state_with(&["text/plain", "UTF8_STRING"], b"hello clipboard");
+        let (mut reader, writer) = os_pipe::pipe().unwrap();
+
+        state.send("UTF8_STRING", OwnedFd::from(writer));
+
+        let mut received = Vec::new();
+        reader.read_to_end(&mut received).unwrap();
+        assert_eq!(received, b"hello clipboard");
     }
 
     #[test]
